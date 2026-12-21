@@ -1,0 +1,55 @@
+# NORIA — installation on-premise
+#   cp deploy/noria.env.example deploy/noria.env   (puis éditez les valeurs)
+#   docker compose up -d                            (NORIA + PostgreSQL/pgvector)
+#   docker compose --profile local-ai up -d         (+ IA locale Ollama : aucune donnée ne sort)
+name: noria
+
+services:
+  noria:
+    build: .
+    image: noria:latest
+    restart: unless-stopped
+    env_file: deploy/noria.env
+    environment:
+      DATABASE_URL: postgres://noria:${POSTGRES_PASSWORD:-change-me}@db:5432/noria
+      STORAGE_DIR: /data/storage
+    ports:
+      - "${NORIA_PORT:-3000}:3000"
+    volumes:
+      - noria-files:/data
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: noria
+      POSTGRES_USER: noria
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+    volumes:
+      - noria-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U noria -d noria"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Optionnel : modèles IA hébergés sur le serveur du client (profil "local-ai").
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["local-ai"]
+    restart: unless-stopped
+    volumes:
+      - ollama-models:/root/.ollama
+    # Décommentez pour utiliser un GPU NVIDIA :
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
+
+volumes:
+  noria-db:
+  noria-files:
+  ollama-models:

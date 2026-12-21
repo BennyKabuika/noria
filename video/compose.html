@@ -1,0 +1,511 @@
+<!doctype html>
+<!--
+  NORIA — demo video composition (1920×1080, 60 fps).
+  Everything is a pure function of time: render(t) sets every style, so each frame is deterministic.
+  Motion rules: the camera never stops (slow push-in + drift), whip pans between scenes (steep sigmoid,
+  same direction, directional motion blur proportional to speed), elements arrive fast then decelerate
+  (ease-out quint) and keep drifting. Camera path is precomputed and Gaussian-smoothed; no oscillation.
+-->
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<style>
+  :root { --ink:#101b35; --ink2:#0a1124; --blue:#244b78; --cyan:#35c6d9; --mist:#e9f4f8; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1920px; height: 1080px; overflow: hidden; background: var(--ink2); }
+  body { font-family: "SF Pro Display", -apple-system, system-ui, sans-serif; color: var(--mist); -webkit-font-smoothing: antialiased; }
+  .mono { font-family: "SF Mono", ui-monospace, Menlo, monospace; }
+  #bg { position: absolute; left: 0; top: 0; height: 1080px; width: 6000px; will-change: transform; }
+  #bg .blob { position: absolute; border-radius: 50%; filter: blur(110px); }
+  #grid { position: absolute; inset: 0; background-image: linear-gradient(rgb(233 244 248 / .035) 1px, transparent 1px), linear-gradient(90deg, rgb(233 244 248 / .035) 1px, transparent 1px); background-size: 64px 64px; -webkit-mask-image: radial-gradient(ellipse 75% 70% at 50% 45%, #000 30%, transparent 80%); }
+  #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform, filter; }
+  .scene { position: absolute; top: 0; width: 1920px; height: 1080px; }
+  .layer { position: absolute; will-change: transform, opacity; }
+
+  /* captions */
+  .cap { left: 160px; top: 290px; width: 500px; }
+  .eyebrow { font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 17px; letter-spacing: .26em; text-transform: uppercase; color: var(--cyan); }
+  .cap h2 { margin-top: 26px; font-size: 62px; line-height: 1.0; font-weight: 800; letter-spacing: -.045em; color: #fff; }
+  .cap h2 .g { background: linear-gradient(100deg, #35c6d9, #8fd8e5 55%, #e9f4f8); -webkit-background-clip: text; color: transparent; }
+  .cap p { margin-top: 26px; font-size: 24px; line-height: 1.45; color: #9fb0c6; }
+
+  /* app window */
+  .win { left: 710px; top: 110px; width: 1080px; height: 860px; border-radius: 26px; background: linear-gradient(180deg, rgb(20 33 64 / .92), rgb(12 20 42 / .95)); border: 1px solid rgb(233 244 248 / .1); box-shadow: 0 60px 160px -40px rgb(53 198 217 / .38), 0 0 0 1px rgb(0 0 0 / .2); overflow: hidden; }
+  .bar { height: 58px; display: flex; align-items: center; gap: 10px; padding: 0 22px; border-bottom: 1px solid rgb(233 244 248 / .08); }
+  .bar i { width: 12px; height: 12px; border-radius: 50%; background: rgb(233 244 248 / .14); }
+  .bar span { margin-left: 14px; font-size: 14px; letter-spacing: .22em; color: #6b7d96; text-transform: uppercase; font-family: "SF Mono", Menlo, monospace; }
+  .side { position: absolute; left: 0; top: 58px; bottom: 0; width: 190px; border-right: 1px solid rgb(233 244 248 / .07); padding: 22px 16px; background: rgb(10 17 36 / .5); }
+  .side .co { display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 12px; background: rgb(233 244 248 / .05); border: 1px solid rgb(233 244 248 / .08); margin-bottom: 18px; }
+  .side .co b { width: 30px; height: 30px; border-radius: 8px; background: linear-gradient(135deg, #35c6d9, #244b78); display: grid; place-items: center; font-size: 14px; }
+  .side .co div { font-size: 14px; font-weight: 600; color: #fff; }
+  .side .co small { display: block; font-size: 11.5px; color: #7d8fa8; font-weight: 400; }
+  .nav { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px; font-size: 14.5px; color: #8496ae; margin-bottom: 2px; }
+  .nav i { width: 14px; height: 14px; border-radius: 4px; border: 1.6px solid currentColor; opacity: .8; }
+  .nav.on { background: rgb(233 244 248 / .08); color: #fff; }
+  .nav.on i { color: var(--cyan); }
+  .main { position: absolute; left: 190px; right: 0; top: 58px; bottom: 0; padding: 30px 34px; zoom: 1.22; }
+  .main { width: calc((1080px - 190px) / 1.22); height: calc((860px - 58px) / 1.22); right: auto; bottom: auto; }
+  .main h3 { font-size: 26px; font-weight: 700; letter-spacing: -.02em; color: #fff; }
+  .main .sub { margin-top: 6px; font-size: 15px; color: #7d8fa8; }
+
+  /* table */
+  .tbl { margin-top: 28px; border: 1px solid rgb(233 244 248 / .08); border-radius: 16px; overflow: hidden; }
+  .th, .tr { display: grid; grid-template-columns: 1.55fr 1.3fr 0.95fr 0.85fr; gap: 8px; align-items: center; padding: 0 22px; }
+  .th { height: 46px; font-size: 13px; color: #6b7d96; background: rgb(233 244 248 / .03); border-bottom: 1px solid rgb(233 244 248 / .07); }
+  .tr { height: 82px; border-bottom: 1px solid rgb(233 244 248 / .06); font-size: 15px; color: #c9d5e3; }
+  .tr .nm { display: flex; align-items: center; gap: 12px; color: #fff; font-weight: 600; font-size: 15.5px; }
+  .tr .nm small { display: block; color: #7d8fa8; font-weight: 400; font-size: 12.5px; margin-top: 2px; }
+  .ext { width: 38px; height: 44px; border-radius: 8px; display: grid; place-items: center; font-size: 10.5px; font-weight: 800; letter-spacing: .04em; color: #fff; flex: none; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .a .badge { font-size: 18px; padding: 7px 13px; border-radius: 10px; font-weight: 600; white-space: nowrap; }
+  .b-blue { background: rgb(53 198 217 / .12); color: #8fe3ee; box-shadow: inset 0 0 0 1px rgb(53 198 217 / .25); }
+  .b-green { background: rgb(52 211 153 / .12); color: #7ee8bf; box-shadow: inset 0 0 0 1px rgb(52 211 153 / .25); }
+  .b-amber { background: rgb(251 191 36 / .12); color: #fcd57a; box-shadow: inset 0 0 0 1px rgb(251 191 36 / .25); }
+  .b-gray { background: rgb(148 163 184 / .12); color: #c3cedb; box-shadow: inset 0 0 0 1px rgb(148 163 184 / .25); }
+  .btn { white-space: nowrap; display: inline-flex; align-items: center; padding: 8px 14px; border-radius: 10px; font-size: 13.5px; font-weight: 600; background: var(--mist); color: var(--ink); }
+
+  /* chat */
+  .chat { position: absolute; left: 0; right: 0; top: 58px; bottom: 0; }
+  .msgs { position: absolute; left: 0; right: 0; top: 0; bottom: 110px; padding: 40px 56px 0; overflow: hidden; }
+  .q { margin-left: auto; width: fit-content; max-width: 760px; padding: 18px 24px; border-radius: 22px 22px 6px 22px; background: rgb(233 244 248 / .1); font-size: 27px; line-height: 1.45; color: #fff; }
+  .a { display: flex; gap: 18px; margin-top: 30px; }
+  .a .body { min-width: 0; flex: 1; }
+  .a .txt { margin-top: 14px; font-size: 26px; line-height: 1.5; color: #d4dfeb; white-space: pre-wrap; }
+  .a .txt b { color: #fff; font-weight: 650; }
+  .cite { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 26px; padding: 0 6px; border-radius: 7px; font-size: 16px; font-weight: 700; color: #0a1124; background: var(--cyan); vertical-align: 2px; margin-left: 3px; }
+  .srcs { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 22px; }
+  .src { display: inline-flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 13px; border: 1px solid rgb(233 244 248 / .12); background: rgb(233 244 248 / .06); font-size: 19px; color: #b8c6d6; }
+  .src svg { flex: none; }
+  .dots { display: flex; gap: 7px; margin-top: 18px; }
+  .dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--cyan); }
+  .input { position: absolute; left: 56px; right: 56px; bottom: 28px; height: 72px; border-radius: 20px; border: 1px solid rgb(233 244 248 / .12); background: rgb(233 244 248 / .04); display: flex; align-items: center; padding: 0 24px; font-size: 23px; color: #6b7d96; }
+  .input .send { margin-left: auto; width: 42px; height: 42px; flex: none; border-radius: 11px; background: var(--cyan); }
+  .caret { display: inline-block; width: 2px; height: 1.05em; background: var(--cyan); vertical-align: -3px; margin-left: 2px; }
+  .who { font-size: 17px; color: #7d8fa8; margin-bottom: 10px; text-align: right; letter-spacing: .02em; }
+
+  /* analytics */
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 26px; }
+  .tile { border: 1px solid rgb(233 244 248 / .08); border-radius: 16px; padding: 20px 22px; background: rgb(233 244 248 / .03); }
+  .tile small { font-size: 13px; color: #7d8fa8; }
+  .tile div { margin-top: 8px; font-size: 38px; font-weight: 750; letter-spacing: -.03em; color: #fff; }
+  .chart { margin-top: 18px; height: 250px; border: 1px solid rgb(233 244 248 / .08); border-radius: 16px; padding: 20px 22px 16px; position: relative; }
+  .chart small { font-size: 13px; color: #7d8fa8; }
+  .bars { position: absolute; left: 22px; right: 22px; bottom: 18px; height: 170px; display: flex; align-items: flex-end; gap: 2px; }
+  .bars i { flex: 1; border-radius: 4px 4px 0 0; background: var(--cyan); transform-origin: bottom; }
+  .miss { margin-top: 18px; border: 1px solid rgb(251 191 36 / .2); background: rgb(251 191 36 / .05); border-radius: 16px; padding: 16px 22px; display: flex; align-items: center; gap: 14px; font-size: 15.5px; color: #e5ecf3; }
+
+  /* cursor */
+  #cursor { position: absolute; left: 0; top: 0; width: 30px; height: 30px; z-index: 5; pointer-events: none; }
+  .ripple { position: absolute; left: -16px; top: -16px; width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--cyan); }
+
+  /* intro / outro */
+  .center { left: 0; width: 1920px; text-align: center; }
+  .tag { font-size: 34px; color: #b9c7d8; letter-spacing: -.01em; }
+  .big { font-size: 96px; font-weight: 800; letter-spacing: -.05em; line-height: 1; color: #fff; }
+  .pills { display: flex; justify-content: center; gap: 14px; }
+  .pill { padding: 12px 22px; border-radius: 999px; border: 1px solid rgb(233 244 248 / .14); background: rgb(233 244 248 / .05); font-size: 20px; color: #d7e2ec; }
+</style>
+</head>
+<body>
+<div id="bg">
+  <div class="blob" style="left:-200px; top:-260px; width:900px; height:700px; background:rgb(53 198 217 / .16)"></div>
+  <div class="blob" style="left:900px; top:-200px; width:1100px; height:800px; background:rgb(36 75 120 / .55)"></div>
+  <div class="blob" style="left:2100px; top:500px; width:900px; height:700px; background:rgb(53 198 217 / .10)"></div>
+  <div class="blob" style="left:3000px; top:-300px; width:1200px; height:900px; background:rgb(36 75 120 / .5)"></div>
+  <div class="blob" style="left:4300px; top:400px; width:1000px; height:800px; background:rgb(53 198 217 / .13)"></div>
+  <div class="blob" style="left:5200px; top:-200px; width:900px; height:700px; background:rgb(36 75 120 / .5)"></div>
+</div>
+<div id="grid"></div>
+<svg width="0" height="0" style="position:absolute">
+  <filter id="mb" x="-10%" y="0" width="120%" height="100%" color-interpolation-filters="sRGB"><feGaussianBlur id="mbg" stdDeviation="0 0" /></filter>
+  <filter id="mbb" x="-10%" y="0" width="120%" height="100%"><feGaussianBlur id="mbbg" stdDeviation="0 0" /></filter>
+  <defs>
+    <linearGradient id="go" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#244b78"/><stop offset="1" stop-color="#35c6d9"/></linearGradient>
+    <linearGradient id="gd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#35c6d9"/><stop offset="1" stop-color="#244b78"/></linearGradient>
+    <radialGradient id="gg"><stop offset="0" stop-color="#35c6d9" stop-opacity=".9"/><stop offset="1" stop-color="#35c6d9" stop-opacity="0"/></radialGradient>
+    <symbol id="mark" viewBox="0 0 64 64">
+      <circle cx="32" cy="32" r="27" fill="none" stroke="#e9f4f8" stroke-opacity=".16" stroke-width="2"/>
+      <path d="M8.62 18.5A27 27 0 0 1 51.09 12.91" fill="none" stroke="url(#go)" stroke-width="2.6" stroke-linecap="round"/>
+      <circle cx="51.09" cy="12.91" r="7" fill="url(#gg)"/><circle cx="51.09" cy="12.91" r="3.3" fill="#35c6d9"/>
+      <g stroke="#e9f4f8" stroke-width="6" stroke-linecap="round"><path d="M21.5 42.5V21.5"/><path d="M42.5 42.5V21.5"/></g>
+      <path d="M21.5 21.5L42.5 42.5" stroke="url(#gd)" stroke-width="6" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="doc" viewBox="0 0 24 24"><path d="M6 2h8l5 5v15H6z" fill="none" stroke="#35c6d9" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 2v5h5" fill="none" stroke="#35c6d9" stroke-width="1.8"/></symbol>
+  </defs>
+</svg>
+
+<div id="world">
+  <!-- 0 · INTRO -->
+  <section class="scene" data-i="0">
+    <svg class="layer" id="i-mark" viewBox="0 0 64 64" style="left:810px; top:220px; width:300px; height:300px; overflow:visible">
+      <circle cx="32" cy="32" r="27" fill="none" stroke="#e9f4f8" stroke-opacity=".16" stroke-width="2" id="i-track" pathLength="1" stroke-dasharray="1 1"/>
+      <g id="i-orbit" style="transform-origin:32px 32px">
+        <path id="i-arc" d="M8.62 18.5A27 27 0 0 1 51.09 12.91" fill="none" stroke="url(#go)" stroke-width="2.6" stroke-linecap="round" pathLength="1" stroke-dasharray="1 1"/>
+        <g id="i-spark"><circle cx="51.09" cy="12.91" r="7" fill="url(#gg)"/><circle cx="51.09" cy="12.91" r="3.3" fill="#35c6d9"/></g>
+      </g>
+      <g stroke="#e9f4f8" stroke-width="6" stroke-linecap="round"><path id="i-s1" d="M21.5 42.5V21.5" pathLength="1" stroke-dasharray="1 1"/><path id="i-s2" d="M42.5 42.5V21.5" pathLength="1" stroke-dasharray="1 1"/></g>
+      <path id="i-diag" d="M21.5 21.5L42.5 42.5" stroke="url(#gd)" stroke-width="6" stroke-linecap="round" pathLength="1" stroke-dasharray="1 1"/>
+    </svg>
+    <svg class="layer" id="i-word" viewBox="0 0 101.45 24" style="left:735px; top:580px; width:450px; height:106px">
+      <defs><clipPath id="i-clip"><rect id="i-cliprect" x="0" y="0" width="0" height="24"/></clipPath></defs>
+      <path clip-path="url(#i-clip)" d="M1.6 22V2L16.6 22V2M35.1 2a10 10 0 1 1 0 20a10 10 0 1 1 0-20M53.6 22V2H61.1a5.75 5.75 0 0 1 0 11.5H53.6M60.6 13.5L66.6 22M75.35 2V22M83.85 22L91.85 2L99.85 22M87.25 15.4H96.45" fill="none" stroke="#e9f4f8" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div class="layer center tag" id="i-tag" style="top:740px">L&rsquo;assistant interne qui connaît <b style="color:#fff">votre entreprise</b>.</div>
+  </section>
+
+  <!-- 1 · IMPORT -->
+  <section class="scene" data-i="1">
+    <div class="layer cap" id="c1">
+      <div class="eyebrow">Étape 1 · Administrateur</div>
+      <h2>Importez vos documents.<br><span class="g">Validez-les.</span></h2>
+      <p>PDF, Word, Excel. NORIA les lit et les indexe en arrière-plan. Rien ne fait foi sans votre validation.</p>
+    </div>
+    <div class="layer win" id="w1">
+      <div class="bar"><i></i><i></i><i></i><span>NORIA · Knowledge Base</span></div>
+      <div class="side">
+        <div class="co"><b>A</b><div>Acme<small>Administrateur</small></div></div>
+        <div class="nav"><i></i>Overview</div><div class="nav"><i></i>AI Assistant</div><div class="nav on"><i></i>Knowledge Base</div><div class="nav"><i></i>Company Identity</div><div class="nav"><i></i>Employees</div><div class="nav"><i></i>Analytics</div><div class="nav"><i></i>Privacy &amp; Data</div>
+      </div>
+      <div class="main">
+        <div style="display:flex; align-items:flex-start; justify-content:space-between">
+          <div><h3>Knowledge Base</h3><div class="sub">Seuls les documents approuvés font foi.</div></div>
+          <div class="btn" id="imp">Importer</div>
+        </div>
+        <div class="tbl">
+          <div class="th"><div>Document</div><div>Indexation</div><div>Statut</div><div></div></div>
+          <div class="tr layer-row" id="r0"><div class="nm"><div class="ext" style="background:#c2410c">PDF</div><div>Règlement intérieur<small>Ressources humaines · v4</small></div></div><div id="r0i"></div><div id="r0s"></div><div id="r0b"></div></div>
+          <div class="tr layer-row" id="r1"><div class="nm"><div class="ext" style="background:#1d4ed8">DOC</div><div>Politique de télétravail<small>Ressources humaines · v3</small></div></div><div id="r1i"></div><div id="r1s"></div><div id="r1b"></div></div>
+          <div class="tr layer-row" id="r2"><div class="nm"><div class="ext" style="background:#15803d">XLS</div><div>Procédure notes de frais<small>Finance · v2</small></div></div><div id="r2i"></div><div id="r2s"></div><div id="r2b"></div></div>
+          <div class="tr layer-row" id="r3"><div class="nm"><div class="ext" style="background:#c2410c">PDF</div><div>Charte informatique<small>Informatique · v1</small></div></div><div id="r3i"></div><div id="r3s"></div><div id="r3b"></div></div>
+        </div>
+      </div>
+      <div id="cursor"><svg viewBox="0 0 24 24" width="30" height="30"><path d="M4 2l16 9-7 2-3 7z" fill="#fff" stroke="#0a1124" stroke-width="1.5" stroke-linejoin="round"/></svg><div class="ripple" id="rip"></div></div>
+    </div>
+  </section>
+
+  <!-- 2..5 · CHAT EXAMPLES (filled by script) -->
+  <section class="scene" data-i="2" id="s2"></section>
+  <section class="scene" data-i="3" id="s3"></section>
+  <section class="scene" data-i="4" id="s4"></section>
+  <section class="scene" data-i="5" id="s5"></section>
+
+  <!-- 6 · ANALYTICS -->
+  <section class="scene" data-i="6">
+    <div class="layer cap" id="c6">
+      <div class="eyebrow">Pour les administrateurs</div>
+      <h2>Voyez ce que vos équipes <span class="g">demandent.</span></h2>
+      <p>Questions fréquentes, réponses signalées, informations manquantes : la base s'améliore chaque semaine.</p>
+    </div>
+    <div class="layer win" id="w6">
+      <div class="bar"><i></i><i></i><i></i><span>NORIA · Analytics</span></div>
+      <div class="side">
+        <div class="co"><b>A</b><div>Acme<small>Administrateur</small></div></div>
+        <div class="nav"><i></i>Overview</div><div class="nav"><i></i>AI Assistant</div><div class="nav"><i></i>Knowledge Base</div><div class="nav"><i></i>Company Identity</div><div class="nav"><i></i>Employees</div><div class="nav on"><i></i>Analytics</div><div class="nav"><i></i>Privacy &amp; Data</div>
+      </div>
+      <div class="main">
+        <h3>Analytics</h3><div class="sub">30 derniers jours · données d'exemple</div>
+        <div class="tiles">
+          <div class="tile layer-row" id="t0"><small>Questions posées</small><div id="t0v">0</div></div>
+          <div class="tile layer-row" id="t1"><small>Réponses sourcées</small><div id="t1v">0 %</div></div>
+          <div class="tile layer-row" id="t2"><small>Collaborateurs actifs</small><div id="t2v">0</div></div>
+        </div>
+        <div class="chart layer-row" id="ch"><small>Questions par jour</small><div class="bars" id="bars"></div></div>
+        <div class="miss layer-row" id="miss"><span class="badge b-amber">Sans réponse · 14×</span><span style="white-space:nowrap">« Budget du séminaire 2027&nbsp;? »</span><span style="margin-left:auto; white-space:nowrap" class="btn">Ajouter un document</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7 · OUTRO -->
+  <section class="scene" data-i="7">
+    <svg class="layer" id="o-mark" viewBox="0 0 64 64" style="left:860px; top:190px; width:200px; height:200px; overflow:visible">
+      <circle cx="32" cy="32" r="27" fill="none" stroke="#e9f4f8" stroke-opacity=".16" stroke-width="2"/>
+      <g id="o-orbit" style="transform-origin:32px 32px">
+        <path d="M8.62 18.5A27 27 0 0 1 51.09 12.91" fill="none" stroke="url(#go)" stroke-width="2.6" stroke-linecap="round"/>
+        <circle cx="51.09" cy="12.91" r="7" fill="url(#gg)"/><circle cx="51.09" cy="12.91" r="3.3" fill="#35c6d9"/>
+      </g>
+      <g stroke="#e9f4f8" stroke-width="6" stroke-linecap="round"><path d="M21.5 42.5V21.5"/><path d="M42.5 42.5V21.5"/></g>
+      <path d="M21.5 21.5L42.5 42.5" stroke="url(#gd)" stroke-width="6" stroke-linecap="round"/>
+    </svg>
+    <div class="layer center big" id="o-t1" style="top:440px">Une seule voix.</div>
+    <div class="layer center big" id="o-t2" style="top:545px"><span style="background:linear-gradient(100deg,#35c6d9,#8fd8e5 55%,#e9f4f8);-webkit-background-clip:text;color:transparent">Vos règles, vos sources.</span></div>
+    <div class="layer pills" id="o-p" style="left:0; width:1920px; top:720px">
+      <div class="pill">Installé chez vous</div><div class="pill">IA locale possible</div><div class="pill">SSO Microsoft &amp; Google</div><div class="pill">RGPD</div>
+    </div>
+    <div class="layer center eyebrow" id="o-e" style="top:860px; color:#6b7d96">NORIA · Your company&rsquo;s intelligence</div>
+  </section>
+</div>
+
+<script>
+const W = 1920, H = 1080, GAP = 2500;
+const SCENES = [4.6, 8.2, 8.0, 8.0, 8.4, 7.8, 7.0, 6.6];
+const START = []; { let s = 0; for (const d of SCENES) { START.push(s); s += d; } }
+const TOTAL = START[SCENES.length - 1] + SCENES[SCENES.length - 1];
+const WHIP = 0.46; // seconds, centred on each cut
+window.TOTAL = TOTAL;
+window.CUTS = START.slice(1);
+
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, p) => a + (b - a) * p;
+const eo = (p) => 1 - Math.pow(1 - clamp(p), 5);                // ease-out quint: fast arrival, strong deceleration
+const eio = (p) => { p = clamp(p); return p < .5 ? 16 * p ** 5 : 1 - Math.pow(-2 * p + 2, 5) / 2; };
+const sig = (p) => { const k = 13, f = (x) => 1 / (1 + Math.exp(-k * (x - .5))); return (f(clamp(p)) - f(0)) / (f(1) - f(0)); };
+const $ = (id) => document.getElementById(id);
+
+/* ---------- chat scenes ---------- */
+const DOCSVG = '<svg width="20" height="20"><use href="#doc"/></svg>';
+const CHATS = [
+  {
+    i: 2, eyebrow: "Exemple 1 · Ressources humaines", title: 'Les règles internes,<br><span class="g">avec leurs sources.</span>',
+    sub: "Chaque réponse officielle cite le document, la section et la page.", who: "Léa · Marketing",
+    q: "Combien de jours de télétravail puis-je prendre par semaine ?",
+    badge: ["b-green", "Règle officielle"],
+    a: "Vous pouvez télétravailler jusqu'à **2 jours par semaine**, avec l'accord de votre manager, une fois la période d'essai terminée [1].\nLes jours sont posés dans l'outil RH au plus tard le vendredi précédent [1].",
+    srcs: ["Politique de télétravail · Article 2 · p. 1 · v3"],
+  },
+  {
+    i: 3, eyebrow: "Exemple 2 · Intégration", title: 'La culture de l\'entreprise,<br><span class="g">dès le premier jour.</span>',
+    sub: "Vision, valeurs, comportements attendus : chaque nouvel arrivant a les mêmes repères.", who: "Hugo · Nouvel arrivant",
+    q: "Quelles sont nos valeurs, et qu'attend-on de moi au quotidien ?",
+    badge: ["b-blue", "Information générale"],
+    a: "Acme repose sur trois valeurs [1] :\n• **Exigence** — livrer un travail dont on est fier.\n• **Transparence** — dire ce que l'on sait, et ce que l'on ne sait pas.\n• **Esprit d'équipe** — aucune réussite individuelle au détriment du collectif.\nAu quotidien : répondre aux clients sous 24 h et signaler tout risque à son manager [2].",
+    srcs: ["Identité institutionnelle · Valeurs", "Charte des comportements · §3 · p. 2"],
+  },
+  {
+    i: 4, eyebrow: "Exemple 3 · Procédures", title: 'Les démarches,<br><span class="g">étape par étape.</span>',
+    sub: "Plus besoin de chercher le bon PDF sur l'intranet.", who: "Karim · Commercial",
+    q: "Comment déclarer une note de frais après un déplacement client ?",
+    badge: ["b-green", "Règle officielle"],
+    a: "1. Photographiez vos justificatifs dans l'application de dépenses [1].\n2. Indiquez le client et le projet concernés [1].\n3. Soumettez la note **sous 30 jours** : votre manager la valide, puis la Finance rembourse sous 10 jours [1].\nLes repas sont plafonnés à **25 € HT** par personne [2].",
+    srcs: ["Procédure notes de frais · §2 · p. 3 · v2", "Politique voyages · §4 · p. 2"],
+  },
+  {
+    i: 5, eyebrow: "Exemple 4 · Fiabilité", title: 'Pas de source validée ?<br><span class="g">NORIA ne l\'invente pas.</span>',
+    sub: "Il le dit clairement et oriente vers la bonne personne.", who: "Sarah · Événementiel",
+    q: "Quel est le budget prévu pour le séminaire 2027 ?",
+    badge: ["b-gray", "Information indisponible"],
+    a: "Je ne trouve pas cette information dans les documents validés de l'entreprise.\nPour une réponse fiable, contactez la **Direction financière**. Cette question a été transmise à votre administrateur pour enrichir la base.",
+    srcs: ["Orienté vers : Direction financière"],
+  },
+];
+
+const nb = (s) => s.replace(/ ([?:;!»])/g, "\u00a0$1").replace(/« /g, "«\u00a0");
+for (const c of CHATS) { c.q = nb(c.q); c.a = nb(c.a); }
+function md(s) { // tiny markdown for the demo: **bold** and [n] citations
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/\[(\d)\]/g, '<span class="cite">$1</span>');
+}
+
+for (const c of CHATS) {
+  $("s" + c.i).innerHTML = `
+    <div class="layer cap" id="c${c.i}"><div class="eyebrow">${c.eyebrow}</div><h2>${c.title}</h2><p>${c.sub}</p></div>
+    <div class="layer win" id="w${c.i}">
+      <div class="bar"><i></i><i></i><i></i><span>NORIA · Assistant</span></div>
+      <div class="chat">
+        <div class="msgs">
+          <div class="layer-row" id="q${c.i}"><div class="who">${c.who}</div><div class="q" id="qt${c.i}"></div></div>
+          <div class="a layer-row" id="a${c.i}">
+            <svg width="52" height="52" style="flex:none"><use href="#mark"/></svg>
+            <div class="body">
+              <div class="dots" id="d${c.i}"><i></i><i></i><i></i></div>
+              <span class="badge ${c.badge[0]} layer-row" id="b${c.i}">${c.badge[1]}</span>
+              <div class="txt" id="at${c.i}"></div>
+              <div class="srcs">${c.srcs.map((s, k) => `<div class="src layer-row" id="src${c.i}_${k}">${DOCSVG}${s}</div>`).join("")}</div>
+            </div>
+          </div>
+        </div>
+        <div class="input"><span id="in${c.i}">Posez une question à Noria…</span><span class="send"></span></div>
+      </div>
+    </div>`;
+}
+
+/* ---------- helpers ---------- */
+function show(el, u, t0, o = {}) {
+  const { dx = 0, dy = 46, dur = 0.8, s0 = 1, driftX = 0, driftY = -3 } = o;
+  const p = (u - t0) / dur, e = eo(p), since = Math.max(0, u - t0);
+  el.style.opacity = clamp((u - t0) / (dur * 0.35));
+  el.style.transform = `translate3d(${(1 - e) * dx + driftX * since}px, ${(1 - e) * dy + driftY * since}px, 0) scale(${s0 + (1 - s0) * e})`;
+}
+function typeText(raw, u, t0, cps) { // reveals raw text progressively (markdown-safe: counts visible chars)
+  const n = Math.floor(clamp((u - t0) * cps, 0, raw.length));
+  let cut = raw.slice(0, n);
+  const stars = (cut.match(/\*\*/g) || []).length; if (stars % 2) cut += "**"; // close an open bold
+  return { html: md(cut), done: n >= raw.length, started: u >= t0 };
+}
+function setBadge(el, cls, label) { if (el.dataset.k !== cls + label) { el.className = "badge " + cls; el.textContent = label; el.dataset.k = cls + label; } }
+
+/* window: slow 3D drift so the frame is never still */
+function drift3d(el, u, d, enterAt = 0.15) {
+  const p = (u - enterAt) / 0.9, e = eo(p);
+  const k = clamp(u / d, -0.2, 1.2);
+  el.style.opacity = clamp((u - enterAt) / 0.3);
+  el.style.transform = `perspective(2400px) translate3d(${(1 - e) * 160 - 26 * k}px, ${(1 - e) * 30}px, 0) rotateY(${lerp(-7, -2.5, k) - (1 - e) * 6}deg) rotateX(${lerp(2.2, 0.8, k)}deg)`;
+}
+
+/* ---------- scene renderers (u = local time) ---------- */
+function intro(u) {
+  const draw = (id, t0, dur) => $(id).setAttribute("stroke-dashoffset", 1 - eio((u - t0) / dur));
+  draw("i-track", 0.1, 1.2); draw("i-arc", 0.35, 1.0); draw("i-s1", 0.5, 0.6); draw("i-s2", 0.68, 0.6); draw("i-diag", 0.85, 0.65);
+  const sp = eo((u - 1.25) / 0.6); $("i-spark").style.opacity = clamp((u - 1.25) / 0.25); $("i-spark").style.transformOrigin = "51px 13px"; $("i-spark").style.transform = `scale(${0.3 + 0.7 * sp})`;
+  $("i-orbit").style.transform = `rotate(${-40 * (1 - eo((u - 0.35) / 1.6)) + 6 * Math.max(0, u - 0.35)}deg)`;
+  const m = $("i-mark"); m.style.transform = `translate3d(0, ${-8 * u}px, 0) scale(${0.92 + 0.08 * eo(u / 1.4) + 0.012 * u})`;
+  $("i-cliprect").setAttribute("width", 101.45 * eo((u - 1.4) / 0.9));
+  $("i-word").style.transform = `translate3d(0, ${-6 * u}px, 0)`;
+  show($("i-tag"), u, 2.15, { dy: 34, driftY: -5 });
+}
+
+const ROWS = [
+  { t: 0.9, idx: [2.0, 3.0], ok: "12 passages" },
+  { t: 1.15, idx: [2.3, 3.5], ok: "8 passages" },
+  { t: 1.4, idx: [2.6, 4.0], ok: "5 passages" },
+  { t: 1.65, idx: [2.9, 4.4], ok: "6 passages" },
+];
+const APPROVE = [5.1, 6.0];
+let BTN = [[0, 0], [0, 0]]; // measured below once the layout exists // row 0 then row 1 approved by the cursor
+function importScene(u, d) {
+  show($("c1"), u, 0.05, { dy: 60, driftY: -4 });
+  drift3d($("w1"), u, d);
+  ROWS.forEach((r, k) => {
+    show($("r" + k), u, r.t, { dx: 70, dy: 0, dur: 0.7, driftY: 0 });
+    const ie = $("r" + k + "i");
+    if (u < r.idx[0]) setBadge(ie, "b-blue", "En file d'attente");
+    else if (u < r.idx[1]) setBadge(ie, "b-blue", "Indexation…");
+    else setBadge(ie, "b-green", "Indexé · " + r.ok);
+    const approved = k < 2 && u >= APPROVE[k] + 0.12;
+    setBadge($("r" + k + "s"), approved ? "b-green" : "b-amber", approved ? "Approuvé" : "En attente");
+    const b = $("r" + k + "b");
+    const wantBtn = k < 2 && u >= r.idx[1] && !approved;
+    if (b.dataset.k !== String(wantBtn)) { b.dataset.k = String(wantBtn); b.innerHTML = wantBtn ? '<span class="btn">Approuver</span>' : ""; }
+  });
+  // cursor path (window-local coordinates), smooth in-out moves, never teleports
+  const pts = [[900, 780, 4.2], [BTN[0][0], BTN[0][1], 5.0], [BTN[1][0], BTN[1][1], 5.9], [760, 640, 7.4]];
+  let x = pts[0][0], y = pts[0][1];
+  for (let k = 1; k < pts.length; k++) { const [px, py, pt] = pts[k - 1], [nx, ny, nt] = pts[k]; if (u >= pt) { const p = eio((u - pt) / (nt - pt - 0.15)); x = lerp(px, nx, p); y = lerp(py, ny, p); } }
+  const c = $("cursor"); c.style.opacity = clamp((u - 4.2) / 0.3); c.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+  const click = APPROVE.map((t) => u - t).filter((v) => v >= 0 && v < 0.5)[0];
+  const rp = $("rip"); rp.style.opacity = click === undefined ? 0 : 1 - click / 0.5; rp.style.transform = `scale(${click === undefined ? 0.4 : 0.4 + click * 3})`;
+}
+
+function chatScene(c, u, d) {
+  show($("c" + c.i), u, 0.05, { dy: 60, driftY: -4 });
+  drift3d($("w" + c.i), u, d);
+  // the question is typed in the input, then sent
+  const qStart = 0.9, qCps = 34, qEnd = qStart + c.q.length / qCps, sendAt = qEnd + 0.25;
+  const inp = $("in" + c.i);
+  if (u < qStart) inp.textContent = "Posez une question à Noria…";
+  else if (u < sendAt) inp.innerHTML = c.q.slice(0, Math.floor(clamp((u - qStart) * qCps, 0, c.q.length))).replace(/</g, "&lt;") + '<span class="caret"></span>';
+  else inp.textContent = "Posez une question à Noria…";
+  inp.style.color = u >= qStart && u < sendAt ? "#fff" : "#6b7d96";
+  $("qt" + c.i).textContent = c.q;
+  show($("q" + c.i), u, sendAt, { dy: 40, dur: 0.6, driftY: -2 });
+  // thinking dots (single fade-in, then out — no pulsing), badge, streamed answer, sources
+  const think = sendAt + 0.35, ans = think + 0.9;
+  const dots = $("d" + c.i); dots.style.display = u < ans ? "flex" : "none"; dots.style.opacity = clamp((u - think) / 0.3);
+  const aBox = $("a" + c.i); aBox.style.opacity = clamp((u - think) / 0.3); aBox.style.transform = `translate3d(0, ${(1 - eo((u - think) / 0.6)) * 30}px, 0)`;
+  const bd = $("b" + c.i); bd.style.display = u >= ans ? "inline-flex" : "none"; show(bd, u, ans, { dy: 0, dx: -20, dur: 0.5, driftY: 0, s0: 0.85 });
+  const cps = Math.max(70, c.a.length / Math.max(1.2, d - ans - 1.9));
+  const r = typeText(c.a, u, ans + 0.25, cps);
+  $("at" + c.i).innerHTML = r.html + (r.started && !r.done ? '<span class="caret"></span>' : "");
+  const srcAt = ans + 0.25 + c.a.length / cps + 0.15;
+  c.srcs.forEach((_, k) => show($(`src${c.i}_${k}`), u, srcAt + k * 0.18, { dy: 22, dur: 0.6, driftY: 0 }));
+}
+
+const BARS = [18, 24, 21, 30, 27, 34, 9, 12, 38, 41, 36, 44, 47, 15, 11, 49, 53, 46, 57, 60, 21, 17, 58, 62, 66, 61, 70, 24, 19, 72];
+const barsEl = $("bars"); barsEl.innerHTML = BARS.map(() => "<i></i>").join("");
+function analytics(u, d) {
+  show($("c6"), u, 0.05, { dy: 60, driftY: -4 });
+  drift3d($("w6"), u, d);
+  const vals = [[1248, ""], [92, " %"], [87, ""]];
+  vals.forEach(([v, suf], k) => {
+    show($("t" + k), u, 0.7 + k * 0.15, { dy: 30, dur: 0.7, driftY: 0 });
+    const n = Math.round(v * eo((u - 0.8 - k * 0.15) / 1.6));
+    $("t" + k + "v").textContent = n.toLocaleString("fr-FR") + suf;
+  });
+  show($("ch"), u, 1.1, { dy: 30, dur: 0.7, driftY: 0 });
+  [...barsEl.children].forEach((b, k) => { const g = eo((u - 1.4 - k * 0.035) / 0.7); b.style.height = (BARS[k] / 72) * 100 * g + "%"; });
+  show($("miss"), u, 3.2, { dy: 30, dur: 0.7, driftY: 0 });
+}
+
+function outro(u) {
+  const m = $("o-mark"); m.style.opacity = clamp(u / 0.4); m.style.transform = `translate3d(0, ${(1 - eo(u / 0.9)) * 40 - 5 * u}px, 0) scale(${0.85 + 0.15 * eo(u / 0.9) + 0.015 * u})`;
+  $("o-orbit").style.transform = `rotate(${28 * u}deg)`;
+  show($("o-t1"), u, 0.35, { dy: 50, driftY: -4 });
+  show($("o-t2"), u, 0.6, { dy: 50, driftY: -4 });
+  show($("o-p"), u, 1.2, { dy: 40, driftY: -3 });
+  show($("o-e"), u, 1.7, { dy: 24, driftY: -2 });
+}
+
+/* measure where the two "Approuver" buttons are inside the window (untransformed), for the cursor */
+BTN = (() => {
+  const w = $("w1"), saved = w.style.transform;
+  importScene(4.6, SCENES[1]); w.style.transform = "none";
+  const wr = w.getBoundingClientRect();
+  const pos = [0, 1].map((k) => { const r = $("r" + k + "b").querySelector(".btn").getBoundingClientRect(); return [r.left + r.width * 0.45 - wr.left, r.top + r.height * 0.5 - wr.top]; });
+  w.style.transform = saved; return pos;
+})();
+const RENDER = [intro, importScene, (u, d) => chatScene(CHATS[0], u, d), (u, d) => chatScene(CHATS[1], u, d), (u, d) => chatScene(CHATS[2], u, d), (u, d) => chatScene(CHATS[3], u, d), analytics, outro];
+
+/* ---------- camera: computed for the whole film, then Gaussian-smoothed ---------- */
+const scenesEl = [...document.querySelectorAll(".scene")];
+scenesEl.forEach((s, i) => (s.style.left = i * GAP + "px"));
+function camRaw(t) {
+  const base = (i, tt) => { const k = (tt - START[i]) / SCENES[i]; return { x: i * GAP + 40 * k, z: 1 + 0.045 * k }; }; // monotonic drift + push-in
+  let i = 0; while (i < SCENES.length - 1 && t >= START[i + 1]) i++;
+  // inside a whip window around a cut?
+  for (let c = 1; c < SCENES.length; c++) {
+    const cut = START[c];
+    if (Math.abs(t - cut) <= WHIP / 2) {
+      const p = (t - (cut - WHIP / 2)) / WHIP, s = sig(p), a = base(c - 1, t), b = base(c, t);
+      return { x: lerp(a.x, b.x, s), z: lerp(a.z, b.z, s) * (1 - 0.07 * Math.sin(Math.PI * clamp(p))) }; // single zoom-out dip at peak speed
+    }
+  }
+  return base(i, t);
+}
+const HZ = 600, N = Math.ceil(TOTAL * HZ) + 1, CX = new Float64Array(N), CZ = new Float64Array(N);
+for (let k = 0; k < N; k++) { const c = camRaw(k / HZ); CX[k] = c.x; CZ[k] = c.z; }
+function gauss(arr, sigmaSec) {
+  const r = Math.ceil(sigmaSec * HZ * 3), w = []; let ws = 0;
+  for (let j = -r; j <= r; j++) { const v = Math.exp(-0.5 * (j / (sigmaSec * HZ)) ** 2); w.push(v); ws += v; }
+  const out = new Float64Array(arr.length);
+  for (let k = 0; k < arr.length; k++) { let s = 0; for (let j = -r; j <= r; j++) s += arr[clamp(k + j, 0, arr.length - 1)] * w[j + r]; out[k] = s / ws; }
+  return out;
+}
+const SX = gauss(CX, 0.018), SZ = gauss(CZ, 0.018);
+function cam(t) { const f = clamp(t * HZ, 0, N - 1), k = Math.floor(f), a = f - k, k2 = Math.min(N - 1, k + 1); return { x: lerp(SX[k], SX[k2], a), z: lerp(SZ[k], SZ[k2], a) }; }
+
+/* ---------- frame ---------- */
+window.render = function (t) {
+  const c = cam(t), c2 = cam(t + 1 / 60);
+  const z = c.z, cx = c.x + W / 2, cy = H / 2;
+  const world = $("world");
+  world.style.transform = `translate3d(${W / 2}px, ${cy}px, 0) scale(${z}) translate3d(${-cx}px, ${-cy}px, 0)`;
+  // directional motion blur ~ 180° shutter: half the on-screen displacement of this frame
+  const v = Math.abs(c2.x - c.x) * z; // px per frame on screen
+  const blur = v > 1.5 ? Math.min(90, v * 0.5 * 0.5) : 0;
+  $("mbg").setAttribute("stdDeviation", `${blur} 0`);
+  world.style.filter = blur ? "url(#mb)" : "none";
+  $("bg").style.transform = `translate3d(${-c.x * 0.12}px, 0, 0)`;
+  const bb = v * 0.12 > 1.5 ? Math.min(40, v * 0.12 * 0.25) : 0;
+  $("mbbg").setAttribute("stdDeviation", `${bb} 0`);
+  $("bg").style.filter = bb ? "url(#mbb)" : "none";
+  // only scenes near the camera are rendered
+  const vis = Math.round(c.x / GAP);
+  scenesEl.forEach((s, i) => {
+    const near = Math.abs(i * GAP - c.x) < GAP * 0.95;
+    s.style.display = near ? "block" : "none";
+    if (near) RENDER[i](t - START[i], SCENES[i]);
+  });
+  return { v, scene: vis };
+};
+/* sound cues for the soundtrack (audio.py) */
+window.EVENTS = {
+  cuts: START.slice(1),
+  clicks: APPROVE.map((t) => START[1] + t),
+  sends: CHATS.map((c) => START[c.i] + 0.9 + c.q.length / 34 + 0.25),
+  answers: CHATS.map((c) => START[c.i] + 0.9 + c.q.length / 34 + 0.25 + 0.35 + 0.9),
+  spark: 1.25,
+  outro: START[7] + 0.1,
+  total: TOTAL,
+};
+render(0);
+</script>
+</body>
+</html>

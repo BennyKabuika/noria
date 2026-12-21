@@ -1,0 +1,12 @@
+{
+  "name": "noria-demo-video",
+  "private": true,
+  "type": "module",
+  "description": "Renders the NORIA demo video (public/video/noria-demo.mp4) from compose.html",
+  "scripts": {
+    "render": "node render.mjs"
+  },
+  "dependencies": {
+    "puppeteer-core": "^24.43.1"
+  }
+}
